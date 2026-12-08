@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Comparateur de formations</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f4f5f7;color:#1d2430;padding:16px;max-width:1000px;margin:auto}
+h1{font-size:1.35rem}h2{font-size:1.1rem}
+.card{background:#fff;border-radius:10px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+label{display:block;font-size:.85rem;margin-top:8px}
+input[type=text],input[type=password],textarea{width:100%;padding:9px;border:1px solid #bbc;border-radius:6px;font:inherit}
+textarea{min-height:70px}
+button,.btn{background:#1f4e79;color:#fff;border:0;border-radius:6px;padding:10px 14px;margin:8px 6px 0 0;font:inherit;cursor:pointer;display:inline-block}
+button.sec{background:#667}
+.checks label{display:inline-block;margin-right:18px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.85rem}
+th,td{border:1px solid #ccd;padding:7px;text-align:left;vertical-align:top;min-width:130px}
+th{background:#e8edf3}
+small{color:#556}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+
+<div id="lock" class="card">
+  <h2 id="lockTitle">Code d'ouverture</h2>
+  <input type="password" id="code" autocomplete="off">
+  <button id="unlock">Valider</button>
+  <p id="lockMsg"><small></small></p>
+</div>
+
+<main id="app" hidden>
+  <h1>Comparateur de formations</h1>
+
+  <div class="card">
+    <h2>Remplir moi-même</h2>
+    <small>Sans document : vous saisissez toutes les cases.</small><br>
+    <button id="blank">+ Nouvelle fiche à remplir</button>
+  </div>
+
+  <div class="card">
+    <h2>1. Ou lire un document</h2>
+    <small>PDF, Word (.docx), texte ou photo. Un document par formation.</small><br>
+    <input type="file" id="file" accept=".pdf,.docx,.txt,image/*">
+    <p id="status"></p>
+    <label>Ou coller le texte du programme<textarea id="paste"></textarea></label>
+    <button id="analyse">Analyser le texte collé</button>
+  </div>
+
+  <div class="card" id="formCard" hidden>
+    <h2>2. Remplir ou corriger la fiche</h2>
+    <small>Toutes les cases sont modifiables. Après lecture d'un document, relisez-les.</small>
+    <form id="form"></form>
+  </div>
+
+  <div class="card">
+    <h2>3. Comparer</h2>
+    <div class="scroll" id="table"></div>
+    <button id="csv">Exporter vers Excel (CSV)</button>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const FIELDS = [
+  ['nom','Nom de la formation','text'],
+  ['organisme',"Nom de l'organisme",'text'],
+  ['certification','Certification','text'],
+  ['heures','Heures','text'],
+  ['duree','Durée','text'],
+  ['debut','Date de début','text'],
+  ['distanciel','Distanciel','check'],
+  ['presentiel','Présentiel','check'],
+  ['cout','Coût','text'],
+  ['financement','Financement','text'],
+  ['resume','Résumé','area']
+];
+
+/* ---------- Extraction par mots-clés ---------- */
+function extract(text, fileName){
+  const t = text.replace(/[  ]/g,' ').replace(/[ \t]+/g,' ');
+  const lines = t.split(/\n|(?<=[.!?])\s+/).map(s=>s.trim()).filter(Boolean);
+  const first = re => { const m = t.match(re); return m ? (m[1]||m[0]).trim() : ''; };
+  const all = re => [...new Set(lines.filter(l=>re.test(l)))].slice(0,3).join(' | ').slice(0,300);
+  const month = '(?:janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)';
+  const date = `(?:\\d{1,2}[\\/.-]\\d{1,2}[\\/.-]\\d{2,4}|(?:\\d{1,2}(?:er)? )?${month} \\d{4})`;
+  const money = '\\d{1,3}(?:[ .]\\d{3})+(?:,\\d{1,2})? ?(?:€|euros?)|\\d+(?:,\\d{1,2})? ?(?:€|euros?)';
+  const fin = ['CPF','OPCO','France Travail','AIF','Pôle emploi','Transitions Pro','FNE','FAF','AGEFICE','FIFPL','Région','autofinancement','alternance'];
+  const keys = /objectif|programme|public|prérequis|compétence|module|débouché|évaluation/i;
+  return {
+    nom: fileName ? fileName.replace(/\.\w+$/,'') : (lines[0]||'').slice(0,80),
+    organisme: first(/(?:organisme(?: de formation)?|dispensée? par|proposée? par) ?: ?([^\n.,;|]{2,80})/i),
+    certification: all(/certifi|RNCP|\bRS ?\d{3,}|Qualiopi|diplôm/i),
+    heures: first(/\b(\d{1,4}(?:[,.]\d)? ?(?:heures?\b|h\b))/i),
+    duree: first(/\b(\d{1,3} ?(?:jours?|semaines?|mois)\b)/i),
+    debut: first(new RegExp(`(?:début|démarrage|rentrée|prochaine session|à partir d[ue])[^\\n]{0,40}?(${date})`,'i')),
+    distanciel: /distanciel|à distance|e-learning|en ligne|classe virtuelle|\bFOAD\b/i.test(t),
+    presentiel: /pr[ée]sentiel|en centre|en salle/i.test(t),
+    cout: first(new RegExp(`(?:coût|tarif|prix|montant)[^\\n€]{0,50}?(${money})`,'i')) || first(new RegExp(`(${money})`,'i')),
+    financement: fin.filter(f=>new RegExp(`(?<![\\p{L}])${f}(?![\\p{L}])`,'iu').test(t)).join(', '),
+    resume: lines.filter(l=>keys.test(l) && l.length>25).slice(0,5).join('\n') || lines.slice(0,4).join('\n')
+  };
+}
+
+/* ---------- Lecture des fichiers ---------- */
+async function readFile(f){
+  const ext = f.name.split('.').pop().toLowerCase();
+  if(ext==='pdf'){
+    pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const pdf = await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+    let out='';
+    for(let i=1;i<=pdf.numPages;i++){
+      const c = await (await pdf.getPage(i)).getTextContent();
+      out += c.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('')+'\n';
+    }
+    return out;
+  }
+  if(ext==='docx') return (await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;
+  if(f.type.startsWith('image/')) return (await Tesseract.recognize(f,'fra')).data.text;
+  if(ext==='txt') return f.text();
+  throw new Error('format non pris en charge');
+}
+
+/* ---------- Données ---------- */
+let list = [], editing = null;
+try{ list = JSON.parse(localStorage.getItem('formations')) || []; }catch(e){}
+function save(){
+  try{ localStorage.setItem('formations',JSON.stringify(list)); }
+  catch(e){ alert("Sauvegarde impossible sur ce navigateur."); }
+}
+const el = (tag,text) => { const e=document.createElement(tag); if(text!==undefined)e.textContent=text; return e; };
+
+function showForm(data, index=null){
+  editing = index;
+  const form = $('form'); form.textContent='';
+  const checks = el('div'); checks.className='checks';
+  for(const [key,label,type] of FIELDS){
+    const l = el('label');
+    const i = el(type==='area'?'textarea':'input'); i.name=key;
+    if(type==='check'){ i.type='checkbox'; i.checked=!!data[key]; l.append(i,' '+label); checks.append(l); if(!checks.parentNode)form.append(checks); }
+    else{ if(type==='text')i.type='text'; i.value=data[key]||''; l.append(label,i); form.append(l); }
+  }
+  form.append(el('button','Enregistrer'));
+  $('formCard').hidden=false;
+  $('formCard').scrollIntoView({behavior:'smooth'});
+}
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const o={};
+  for(const [k,,type] of FIELDS){ const i=$('form').elements[k]; o[k]= type==='check'?i.checked:i.value.trim(); }
+  if(editing===null) list.push(o); else list[editing]=o;
+  save(); render(); $('formCard').hidden=true; $('file').value=''; $('paste').value='';
+};
+
+const shown = (v,type) => type==='check' ? (v?'✅ Oui':'—') : (v||'Non précisé');
+function render(){
+  const box=$('table'); box.textContent='';
+  if(!list.length){ box.append(el('p','Aucune formation enregistrée.')); return; }
+  const table=el('table');
+  for(const [key,label,type] of FIELDS){
+    const tr=el('tr'); tr.append(el('th',label));
+    list.forEach(f=>{ const td=el('td',shown(f[key],type)); td.style.whiteSpace='pre-line'; tr.append(td); });
+    table.append(tr);
+  }
+  const tr=el('tr'); tr.append(el('th','Actions'));
+  list.forEach((f,n)=>{
+    const td=el('td'), a=el('button','Modifier'), b=el('button','Supprimer'); b.className='sec';
+    a.onclick=()=>showForm(f,n);
+    b.onclick=()=>{ if(confirm('Supprimer cette formation ?')){ list.splice(n,1); save(); render(); $('formCard').hidden=true; } };
+    td.append(a,b); tr.append(td);
+  });
+  table.append(tr); box.append(table);
+}
+
+$('file').onchange = async e => {
+  const f=e.target.files[0]; if(!f)return;
+  $('status').textContent='Lecture en cours…';
+  try{
+    const text = await readFile(f);
+    if(text.trim().length<30){ $('status').textContent='Aucun texte trouvé (PDF scanné ?). Essayez avec une photo de la page.'; return; }
+    $('status').textContent='Document lu.';
+    showForm(extract(text,f.name));
+  }catch(err){ $('status').textContent='Lecture impossible : '+err.message; }
+};
+$('analyse').onclick = () => { const t=$('paste').value.trim(); if(t) showForm(extract(t)); };
+$('blank').onclick = () => showForm({});
+
+$('csv').onclick = () => {
+  if(!list.length) return alert('Rien à exporter.');
+  const cell = v => { let s=String(v); if(/^[=+\-@]/.test(s)) s="'"+s; return '"'+s.replace(/"/g,'""')+'"'; };
+  const rows=[FIELDS.map(f=>cell(f[1])), ...list.map(o=>FIELDS.map(([k,,t])=>cell(t==='check'?(o[k]?'Oui':'Non'):o[k]||'')))];
+  const a=el('a');
+  a.href=URL.createObjectURL(new Blob(['﻿'+rows.map(r=>r.join(';')).join('\r\n')],{type:'text/csv'}));
+  a.download='comparatif-formations.csv'; a.click();
+};
+
+/* ---------- Code d'ouverture ---------- */
+async function hash(s){
+  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('formations:'+s));
+  return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+let stored=null; try{ stored=localStorage.getItem('formationsCode'); }catch(e){}
+if(!stored) $('lockTitle').textContent="Choisissez votre code d'ouverture (4 caractères minimum)";
+$('unlock').onclick = async () => {
+  const v=$('code').value;
+  if(v.length<4) return $('lockMsg').textContent='4 caractères minimum.';
+  const h=await hash(v);
+  if(stored && h!==stored) return $('lockMsg').textContent='Code incorrect.';
+  if(!stored){ try{ localStorage.setItem('formationsCode',h); }catch(e){} }
+  $('lock').hidden=true; $('app').hidden=false; render();
+};
+$('code').onkeydown = e => { if(e.key==='Enter') $('unlock').click(); };
+</script>
+</body>
+</html>
